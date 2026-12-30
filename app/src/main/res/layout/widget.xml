@@ -1,0 +1,6 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">
+<ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY"/>
+<TextClock android:id="@+id/time" android:layout_width="match_parent" android:layout_height="match_parent" android:includeFontPadding="false"/>
+<TextClock android:id="@+id/date" android:layout_width="match_parent" android:layout_height="match_parent" android:includeFontPadding="false"/>
+<TextView android:id="@+id/weather" android:layout_width="match_parent" android:layout_height="match_parent" android:includeFontPadding="false"/>
+</FrameLayout>
