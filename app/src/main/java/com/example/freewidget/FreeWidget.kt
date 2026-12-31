@@ -23,7 +23,7 @@ val DEFAULTS = mapOf(
     "x1" to 6, "y1" to 65, "s1" to 16, "c1" to -1, "v1" to 1,
     "x2" to 65, "y2" to 30, "s2" to 18, "c2" to -1, "v2" to 1,
     "split" to 1, "ratio" to 60, "bg1" to 0xFF1E3A5F.toInt(), "bg2" to 0xFFE07A5F.toInt(),
-    "a1" to 80, "a2" to 80, "radius" to 24, "tf" to 0, "en" to 0
+    "a1" to 80, "a2" to 80, "radius" to 24, "tf" to 0, "en" to 0, "wen" to 0
 )
 
 fun prefs(c: Context) = c.getSharedPreferences("w", Context.MODE_PRIVATE)
@@ -88,6 +88,7 @@ fun render(c: Context, id: Int): RemoteViews {
     v.setCharSequence(R.id.time, "setFormat24Hour", t)
     val en = get(c, id, "en") == 1
     v.setTextViewText(R.id.date, formatDate(fmt(c, id), en))
+    val wen = get(c, id, "wen") == 1
     val sp = prefs(c)
     val code = sp.getInt("code", -1)
     val sky = when (code) {
@@ -98,8 +99,8 @@ fun render(c: Context, id: Int): RemoteViews {
         in 71..77, 85, 86 -> "☃" to ("雪" to "Snow"); else -> "⚡" to ("雷雨" to "Storm")
     }
     v.setTextViewText(R.id.weather, if (sky == null) "天気未設定" else
-        "${sky.first} ${if (en) sky.second.second else sky.second.first}\n" +
-        "${sp.getInt("temp", 0)}℃ ${sp.getString(if (en) "cen" else "cja", "")}")
+        "${sky.first} ${if (wen) sky.second.second else sky.second.first}\n" +
+        "${sp.getInt("temp", 0)}℃ ${sp.getString(if (wen) "cen" else "cja", "")}")
     return v
 }
 

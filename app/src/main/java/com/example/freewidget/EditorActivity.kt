@@ -169,10 +169,11 @@ class EditorActivity : Activity() {
             TIMES.forEachIndexed { i, f -> button(box, f) { put("tf" to i) } }
             panel.addView(box)
         } else {
+            val key = if (tab == 1) "en" else "wen"
             panel.addView(Switch(this).apply {
-                text = "英語で表示（日付・天気）"; minHeight = dp(48)
-                isChecked = value("en") == 1
-                setOnCheckedChangeListener { _, on -> put("en" to if (on) 1 else 0); build() }
+                text = if (tab == 1) "日付を英語で表示" else "天気を英語で表示"; minHeight = dp(48)
+                isChecked = value(key) == 1
+                setOnCheckedChangeListener { _, on -> put(key to if (on) 1 else 0); build() }
             })
         }
         if (tab == 1) {
