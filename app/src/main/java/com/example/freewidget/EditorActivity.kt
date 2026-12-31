@@ -1,129 +1,222 @@
 package com.example.freewidget
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.view.Gravity
-import android.view.MotionEvent
+import android.view.*
 import android.widget.*
 
 class EditorActivity : Activity() {
     private var id = 0
-    private var target = 0 // 0=時刻 1=日付 2=天気
+    private var tab = 0 // 0=時刻 1=日付 2=天気 3=背景
     private lateinit var preview: FrameLayout
     private lateinit var panel: LinearLayout
-    private val colors = listOf("#FFFFFF", "#000000", "#1E3A5F", "#E07A5F", "#2A9D8F",
-        "#F2CC8F", "#6D597A", "#D62828").map { Color.parseColor(it) }
+    private lateinit var tabs: RadioGroup
 
     private fun value(k: String) = get(this, id, k)
-    private fun put(k: String, v: Int) {
-        prefs(this).edit().putInt("$id.$k", v).apply()
+    private fun put(vararg kv: Pair<String, Int>) {
+        val e = prefs(this).edit()
+        kv.forEach { e.putInt("$id.${it.first}", it.second) }
+        e.apply()
         draw()
     }
     private fun draw() {
-        preview.removeAllViews()
-        preview.addView(render(this, id).apply(applicationContext, preview))
+        val v = render(this, id)
+        if (preview.childCount == 0) preview.addView(v.apply(applicationContext, preview))
+        else v.reapply(applicationContext, preview.getChildAt(0))
     }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun row() = LinearLayout(this)
+
+    // 指の下にある文字を探す
+    private fun hit(x: Float, y: Float): Int? = listOf(R.id.time, R.id.date, R.id.weather).indices.reversed().firstOrNull { i ->
+        val t = preview.findViewById<TextView>(listOf(R.id.time, R.id.date, R.id.weather)[i])
+        val l = t.layout
+        if (l == null || value("v$i") == 0) false else {
+            val w = (0 until l.lineCount).maxOf { l.getLineWidth(it) }
+            val m = dp(12)
+            x >= t.paddingLeft - m && x <= t.paddingLeft + w + m && y >= t.paddingTop - m && y <= t.paddingTop + l.height + m
+        }
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
+        val root = column().apply { fitsSystemWindows = true; setPadding(dp(12), dp(8), dp(12), dp(8)) }
         val (w, h) = size(this, id)
         preview = FrameLayout(this).apply { setBackgroundColor(Color.GRAY) }
+        var lastX = 0f; var lastY = 0f; var startX = 0; var startY = 0; var moving = false
         preview.setOnTouchListener { view, e ->
-            view.parent.requestDisallowInterceptTouchEvent(true)
-            if (e.action == MotionEvent.ACTION_MOVE || e.action == MotionEvent.ACTION_UP) {
-                prefs(this).edit()
-                    .putInt("$id.x$target", (e.x * 100 / view.width).toInt().coerceIn(0, 95))
-                    .putInt("$id.y$target", (e.y * 100 / view.height).toInt().coerceIn(0, 95))
-                    .apply()
-                draw()
+            if (e.action == MotionEvent.ACTION_DOWN) {
+                val found = hit(e.x, e.y)
+                moving = found != null
+                if (found != null) {
+                    tabs.check(100 + found)
+                    lastX = e.x; lastY = e.y; startX = value("x$found"); startY = value("y$found")
+                }
+            } else if (e.action == MotionEvent.ACTION_MOVE && moving) {
+                var x = (startX + ((e.x - lastX) * 100 / view.width).toInt()).coerceIn(0, 95)
+                val y = (startY + ((e.y - lastY) * 100 / view.height).toInt()).coerceIn(0, 95)
+                if (x in 48..52) x = 50
+                put("x$tab" to x, "y$tab" to y)
             }
             true
         }
         root.addView(preview, LinearLayout.LayoutParams(dp(w), dp(h)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(panel)
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(root) })
-        build()
+        tabs = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        listOf("時刻", "日付", "天気", "背景").forEachIndexed { i, n ->
+            tabs.addView(RadioButton(this).apply { text = n; this.id = 100 + i }, RadioGroup.LayoutParams(0, dp(48), 1f))
+        }
+        tabs.setOnCheckedChangeListener { _, c -> tab = c - 100; build() }
+        root.addView(tabs)
+        panel = column()
+        root.addView(ScrollView(this).apply { addView(panel) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(Button(this).apply {
+            text = if (id == 0) "初期デザインとして保存" else "ウィジェットに反映"
+            setOnClickListener { save() }
+        })
+        setContentView(root)
         draw()
+        tabs.check(100)
     }
 
-    private fun label(t: String) = panel.addView(TextView(this).apply { text = t; setPadding(0, dp(12), 0, 0) })
-    private fun button(t: String, f: () -> Unit) =
-        panel.addView(Button(this).apply { text = t; setOnClickListener { f() } })
+    private fun label(t: String) = TextView(this).apply { text = t; setPadding(0, dp(10), 0, 0); panel.addView(this) }
+    private fun button(box: LinearLayout, t: String, f: () -> Unit) = box.addView(
+        Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } },
+        LinearLayout.LayoutParams(if (box.orientation == LinearLayout.HORIZONTAL) 0 else -1, -2, 1f))
+
     private fun slider(name: String, key: String, max: Int) {
-        label(name)
+        val title = label("$name: ${value(key)}")
         panel.addView(SeekBar(this).apply {
             this.max = max
             progress = value(key)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { if (user) put(key, p) }
+                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
+                    if (user) { put(key to p); title.text = "$name: $p" }
+                }
                 override fun onStartTrackingTouch(s: SeekBar) {}
                 override fun onStopTrackingTouch(s: SeekBar) {}
             })
         })
     }
-    private fun colorButton(t: String, key: String) =
-        button(t) { put(key, colors[(colors.indexOf(value(key)) + 1) % colors.size]) }
+
+    private fun swatches(name: String, key: String) {
+        label(name)
+        val box = row()
+        fun swatch(color: Int, t: String, f: () -> Unit) = box.addView(TextView(this).apply {
+            text = t; gravity = Gravity.CENTER
+            background = GradientDrawable().apply { setColor(color); setStroke(dp(2), Color.GRAY); cornerRadius = dp(22).toFloat() }
+            setOnClickListener { f() }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(8) })
+        listOf("#FFFFFF", "#000000", "#1E3A5F", "#E07A5F", "#2A9D8F", "#F2CC8F", "#6D597A", "#D62828")
+            .map { Color.parseColor(it) }.forEach { swatch(it, "") { put(key to it) } }
+        swatch(Color.TRANSPARENT, "＋") {
+            val input = EditText(this).apply { hint = "#RRGGBB" }
+            AlertDialog.Builder(this).setTitle(name).setView(input).setPositiveButton("決定") { _, _ ->
+                runCatching { Color.parseColor(input.text.toString().trim()) }
+                    .onSuccess { put(key to it) }
+                    .onFailure { toast("#RRGGBB の形式で入力してください") }
+            }.show()
+        }
+        panel.addView(HorizontalScrollView(this).apply { addView(box) })
+    }
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+    private fun setFormat(f: String) {
+        prefs(this).edit().putString("$id.fmt", f).apply()
+        draw()
+    }
 
     private fun build() {
         panel.removeAllViews()
-        val names = listOf("時刻", "日付", "天気")
-        label("要素を選び、プレビューをドラッグして配置")
-        panel.addView(RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            names.forEachIndexed { i, n ->
-                addView(RadioButton(context).apply {
-                    text = n; this.id = 100 + i; isChecked = i == target
-                    setOnClickListener { target = i; build() }
-                })
+        if (tab == 3) {
+            label("分割")
+            val box = row()
+            listOf("なし", "左右", "上下").forEachIndexed { i, n -> button(box, n) { put("split" to i) } }
+            panel.addView(box)
+            slider("分割位置 %", "ratio", 100)
+            for (n in 1..2) {
+                swatches("背景色$n", "bg$n")
+                slider("不透明度$n（0で透明）", "a$n", 100)
             }
+            slider("角の丸み", "radius", 60)
+            return
+        }
+        panel.addView(Switch(this).apply {
+            text = "この要素を表示"; minHeight = dp(48)
+            isChecked = value("v$tab") == 1
+            setOnCheckedChangeListener { _, on -> put("v$tab" to if (on) 1 else 0) }
         })
-        button("${names[target]}の表示 / 非表示") { put("v$target", 1 - value("v$target")) }
-        slider("文字サイズ", "s$target", 96)
-        colorButton("文字色を切り替え", "c$target")
-        button("背景の分割を切り替え（なし → 左右 → 上下）") { put("split", (value("split") + 1) % 3) }
-        slider("分割位置", "ratio", 100)
-        colorButton("背景色1を切り替え", "bg1")
-        slider("背景1の不透明度（0で透過）", "a1", 100)
-        colorButton("背景色2を切り替え", "bg2")
-        slider("背景2の不透明度（0で透過）", "a2", 100)
-        slider("角の丸み", "radius", 60)
-
-        label("天気の地点（市区町村名。データ: Open-Meteo.com）")
-        val city = EditText(this).apply { setText(prefs(context).getString("city", "東京")); isSingleLine = true }
-        panel.addView(city)
-        button("天気を取得") {
-            prefs(this).edit().putString("city", city.text.toString().trim()).apply()
-            Thread {
-                val ok = fetchWeather(applicationContext)
-                runOnUiThread {
-                    draw()
-                    Toast.makeText(this, if (ok) "天気を更新しました" else "取得できません。地名（ローマ字も可）と通信を確認してください", Toast.LENGTH_LONG).show()
-                }
-            }.start()
-        }
-        button(if (id == 0) "初期デザインとして保存" else "ウィジェットに反映") {
-            val m = AppWidgetManager.getInstance(this)
-            if (id != 0) {
-                // 値を固定し、ひな形の変更に影響されないようにする
-                val e = prefs(this).edit()
-                DEFAULTS.keys.forEach { e.putInt("$id.$it", value(it)) }
-                e.apply()
-                update(this, id)
-                setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+        label("位置の微調整（文字はプレビューで直接ドラッグできます）")
+        val nudge = row()
+        listOf("←" to (-1 to 0), "→" to (1 to 0), "↑" to (0 to -1), "↓" to (0 to 1)).forEach { (n, d) ->
+            button(nudge, n) {
+                put("x$tab" to (value("x$tab") + d.first).coerceIn(0, 95),
+                    "y$tab" to (value("y$tab") + d.second).coerceIn(0, 95))
             }
-            m.getAppWidgetIds(ComponentName(this, FreeWidget::class.java)).forEach { update(this, it) }
-            finish()
         }
+        panel.addView(nudge)
+        slider("文字サイズ", "s$tab", 96)
+        swatches("文字色", "c$tab")
+        if (tab == 0) {
+            label("時刻の形式（AM/PMは端末の言語）")
+            val box = row()
+            TIMES.forEachIndexed { i, f -> button(box, f) { put("tf" to i) } }
+            panel.addView(box)
+        } else {
+            panel.addView(Switch(this).apply {
+                text = "英語で表示（日付・天気）"; minHeight = dp(48)
+                isChecked = value("en") == 1
+                setOnCheckedChangeListener { _, on -> put("en" to if (on) 1 else 0); build() }
+            })
+        }
+        if (tab == 1) {
+            val en = value("en") == 1
+            label("日付の形式（タップで適用）")
+            listOf("MMM dd yyyy", "EEE, MMM d", "EEEE\nMMMM d", "dd MMM yyyy", "yyyy/MM/dd", "M月d日(E)").forEach { f ->
+                button(panel, formatDate(f, en)) { setFormat(f) }
+            }
+            val input = EditText(this).apply { setText(fmt(context, this@EditorActivity.id)) }
+            panel.addView(input)
+            button(panel, "自由入力の形式を適用") {
+                // mmm dd yyyy のような小文字入力も受け付ける
+                setFormat(input.text.toString().replace('m', 'M').replace('Y', 'y').replace('D', 'd'))
+            }
+        }
+        if (tab == 2) {
+            label("地点（全ウィジェット共通。データ: Open-Meteo.com）")
+            val city = EditText(this).apply { setText(prefs(context).getString("city", "東京")); isSingleLine = true }
+            panel.addView(city)
+            button(panel, "天気を取得") {
+                prefs(this).edit().putString("city", city.text.toString().trim()).apply()
+                Thread {
+                    val ok = fetchWeather(applicationContext)
+                    runOnUiThread {
+                        draw()
+                        if (ok) updateAll(this)
+                        toast(if (ok) "天気を更新しました" else "取得できません。地名と通信を確認してください")
+                    }
+                }.start()
+            }
+        }
+    }
+
+    private fun save() {
+        if (id != 0) {
+            // 値を固定し、ひな形の変更に影響されないようにする
+            val e = prefs(this).edit().putString("$id.fmt", fmt(this, id))
+            DEFAULTS.keys.forEach { e.putInt("$id.$it", value(it)) }
+            e.apply()
+            update(this, id)
+            scheduleMidnight(this)
+            setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+        }
+        updateAll(this)
+        finish()
     }
 }

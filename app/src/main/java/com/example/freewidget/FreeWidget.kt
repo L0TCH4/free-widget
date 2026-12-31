@@ -1,6 +1,10 @@
 package com.example.freewidget
 
+import android.app.AlarmManager
 import android.app.PendingIntent
+import android.content.ComponentName
+import java.text.SimpleDateFormat
+import java.util.*
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
@@ -19,13 +23,20 @@ val DEFAULTS = mapOf(
     "x1" to 6, "y1" to 65, "s1" to 16, "c1" to -1, "v1" to 1,
     "x2" to 65, "y2" to 30, "s2" to 18, "c2" to -1, "v2" to 1,
     "split" to 1, "ratio" to 60, "bg1" to 0xFF1E3A5F.toInt(), "bg2" to 0xFFE07A5F.toInt(),
-    "a1" to 80, "a2" to 80, "radius" to 24
+    "a1" to 80, "a2" to 80, "radius" to 24, "tf" to 0, "en" to 0
 )
 
 fun prefs(c: Context) = c.getSharedPreferences("w", Context.MODE_PRIVATE)
 // ウィジェット個別の値がなければ、ひな形(id=0)、初期値の順に使う
 fun get(c: Context, id: Int, k: String) =
     prefs(c).getInt("$id.$k", prefs(c).getInt("0.$k", DEFAULTS.getValue(k)))
+
+val TIMES = listOf("H:mm", "HH:mm", "h:mm", "h:mm a")
+fun fmt(c: Context, id: Int) =
+    prefs(c).getString("$id.fmt", prefs(c).getString("0.fmt", "M月d日(E)"))!!
+fun formatDate(f: String, en: Boolean) = runCatching {
+    SimpleDateFormat(f, if (en) Locale.US else Locale.JAPAN).format(Date())
+}.getOrDefault("書式エラー")
 
 fun size(c: Context, id: Int): Pair<Int, Int> {
     val o = AppWidgetManager.getInstance(c).getAppWidgetOptions(id)
@@ -72,11 +83,23 @@ fun render(c: Context, id: Int): RemoteViews {
         v.setTextViewTextSize(view, TypedValue.COMPLEX_UNIT_DIP, get(c, id, "s$i").toFloat())
         v.setTextColor(view, get(c, id, "c$i"))
     }
-    for (f in listOf("setFormat12Hour", "setFormat24Hour")) {
-        v.setCharSequence(R.id.time, f, if (f.contains("12")) "h:mm" else "H:mm")
-        v.setCharSequence(R.id.date, f, "M月d日(E)")
+    val t = TIMES[get(c, id, "tf")]
+    v.setCharSequence(R.id.time, "setFormat12Hour", t)
+    v.setCharSequence(R.id.time, "setFormat24Hour", t)
+    val en = get(c, id, "en") == 1
+    v.setTextViewText(R.id.date, formatDate(fmt(c, id), en))
+    val sp = prefs(c)
+    val code = sp.getInt("code", -1)
+    val sky = when (code) {
+        -1 -> null
+        0 -> "☀" to ("晴れ" to "Sunny"); 1, 2 -> "🌤" to ("晴れ時々曇り" to "Partly cloudy")
+        3 -> "☁" to ("曇り" to "Cloudy"); 45, 48 -> "🌫" to ("霧" to "Fog")
+        in 51..67, in 80..82 -> "☂" to ("雨" to "Rain")
+        in 71..77, 85, 86 -> "☃" to ("雪" to "Snow"); else -> "⚡" to ("雷雨" to "Storm")
     }
-    v.setTextViewText(R.id.weather, prefs(c).getString("weather", "天気未設定"))
+    v.setTextViewText(R.id.weather, if (sky == null) "天気未設定" else
+        "${sky.first} ${if (en) sky.second.second else sky.second.first}\n" +
+        "${sp.getInt("temp", 0)}℃ ${sp.getString(if (en) "cen" else "cja", "")}")
     return v
 }
 
@@ -99,17 +122,38 @@ fun fetchWeather(c: Context): Boolean = runCatching {
         URLEncoder.encode(city, "UTF-8")).getJSONArray("results").getJSONObject(0)
     val cur = json("https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code" +
         "&latitude=${g.getDouble("latitude")}&longitude=${g.getDouble("longitude")}").getJSONObject("current")
-    val sky = when (cur.getInt("weather_code")) {
-        0 -> "☀ 晴れ"; 1, 2 -> "🌤 晴れ時々曇り"; 3 -> "☁ 曇り"; 45, 48 -> "🌫 霧"
-        in 51..67, in 80..82 -> "☂ 雨"; in 71..77, 85, 86 -> "☃ 雪"; else -> "⚡ 雷雨"
-    }
-    prefs(c).edit().putString("weather",
-        "$sky\n${Math.round(cur.getDouble("temperature_2m"))}℃ ${g.getString("name")}").apply()
+    val name = g.getString("name")
+    val english = runCatching {
+        json("https://geocoding-api.open-meteo.com/v1/get?language=en&id=${g.getInt("id")}").getString("name")
+    }.getOrDefault(name)
+    prefs(c).edit().putInt("code", cur.getInt("weather_code"))
+        .putInt("temp", Math.round(cur.getDouble("temperature_2m")).toInt())
+        .putString("cja", name).putString("cen", english).apply()
 }.isSuccess
 
+fun updateAll(c: Context) = AppWidgetManager.getInstance(c)
+    .getAppWidgetIds(ComponentName(c, FreeWidget::class.java)).forEach { update(c, it) }
+
+// 日付は固定文字列なので、0時過ぎに描き直す
+fun scheduleMidnight(c: Context) {
+    val next = Calendar.getInstance().apply {
+        add(Calendar.DATE, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 1)
+    }
+    val pi = PendingIntent.getBroadcast(c, 0, Intent(c, FreeWidget::class.java).setAction("REFRESH"),
+        PendingIntent.FLAG_IMMUTABLE)
+    c.getSystemService(AlarmManager::class.java).setWindow(AlarmManager.RTC, next.timeInMillis, 600000, pi)
+}
+
 class FreeWidget : AppWidgetProvider() {
+    override fun onReceive(c: Context, i: Intent) {
+        super.onReceive(c, i)
+        if (i.action in listOf("REFRESH", Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) {
+            updateAll(c); scheduleMidnight(c)
+        }
+    }
     override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) {
         ids.forEach { update(c, it) }
+        scheduleMidnight(c)
         val pending = goAsync()
         Thread {
             try { if (fetchWeather(c)) ids.forEach { update(c, it) } }
@@ -119,7 +163,7 @@ class FreeWidget : AppWidgetProvider() {
     override fun onAppWidgetOptionsChanged(c: Context, m: AppWidgetManager, id: Int, o: Bundle) = update(c, id)
     override fun onDeleted(c: Context, ids: IntArray) {
         val e = prefs(c).edit()
-        ids.forEach { id -> DEFAULTS.keys.forEach { e.remove("$id.$it") } }
+        ids.forEach { id -> DEFAULTS.keys.forEach { e.remove("$id.$it") }; e.remove("$id.fmt") }
         e.apply()
     }
 }
